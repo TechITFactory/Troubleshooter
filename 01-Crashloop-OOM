@@ -1,0 +1,124 @@
+Crashdemo:
+
+app.py:
+import os
+import time
+import sys
+
+print("INFO: Payment Processor v1.2 starting...", flush=True)
+time.sleep(1) # Simulate startup time
+
+# Try to get database credentials
+db_user = os.getenv("DB_USER", "admin")
+print(f"INFO: Connecting to database as user: {db_user}", flush=True)
+
+# THE BUG: This will crash if DB_PASSWORD is not set
+try:
+    db_pass = os.environ["DB_PASSWORD"]
+except KeyError:
+    print("CRITICAL ERROR: DB_PASSWORD environment variable is missing!", flush=True)
+    print("PANIC: Cannot connect to Payment Database. Aborting.", flush=True)
+    sys.exit(1) # Exit with error code, causing K8s to restart it
+
+print("INFO: Database connection established.", flush=True)
+print("INFO: Listening for payment events...", flush=True)
+
+# Keep the app running if successful
+while True:
+    time.sleep(10)
+
+
+Dockerfile:
+FROM python:3.9-slim
+WORKDIR /app
+COPY app.py .
+CMD ["python", "-u", "app.py"]
+
+Deployment.yaml:
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment-processor
+  labels:
+    app: payment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: payment
+  template:
+    metadata:
+      labels:
+        app: payment
+    spec:
+      containers:
+      - name: payment-container
+        image: yourdockerhub/payment-processor:v1 # Use your image name here
+        env:
+        - name: DB_USER
+          value: "payment_admin"
+        # MISSING: DB_PASSWORD
+
+--------------------------------
+
+OOM Demo:
+app.py
+
+import time
+import os
+import sys
+
+print("INFO: Data Processor v2.0 Starting...", flush=True)
+
+data_store = []
+block_size = 10 * 1024 * 1024 # 10 MB blocks
+
+print(f"INFO: configured memory limit check...", flush=True)
+time.sleep(2) 
+
+try:
+    # Simulate loading large data into memory
+    for i in range(1, 50):
+        print(f"INFO: Loading data chunk {i} (Total: {i*10} MB)", flush=True)
+        # Allocate 10MB of memory
+        data_store.append(' ' * block_size) 
+        time.sleep(1) # Slow down so we can see it in the video
+        
+except MemoryError:
+    # We almost never catch this in K8s, the Kernel kills us first
+    print("ERROR: Python Memory Error!", flush=True)
+
+print("INFO: Processing complete.", flush=True)
+while True:
+    time.sleep(10)
+
+
+Dockerfile:
+FROM python:3.9-slim
+WORKDIR /app
+COPY leaky_app.py .
+CMD ["python", "-u", "leaky_app.py"]
+
+Deplyment.yaml:
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-processor
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: data
+  template:
+    metadata:
+      labels:
+        app: data
+    spec:
+      containers:
+      - name: processor
+        image: yourdockerhub/data-processor:v1
+        resources:
+          limits:
+            memory: "50Mi"  # <--- THE TRAP
+          requests:
+            memory: "20Mi"
